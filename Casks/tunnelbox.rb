@@ -1,6 +1,6 @@
 cask "tunnelbox" do
-  version "1.4.0"
-  sha256 "7fd6c5fd88714620869c372fe93c859d30aade9970b733e7c82e35d763eb7dd2"
+  version "2.0.1"
+  sha256 "8cd08a25e246ede4691e65fbf5693c339fe492c3de53b593cb194d3d42e7cda4"
 
   url "https://github.com/tim80411/tunnelbox/releases/download/v#{version}/TunnelBox-#{version}-mac-universal.dmg"
   name "TunnelBox"
