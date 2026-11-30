@@ -9,6 +9,18 @@ on:
         type: string
   repository_dispatch:
     types: [update-tunnelbox]
+  # Handoff from the tunnelbox repo: it pushes a branch named
+  # bump/tunnelbox-vX.Y.Z with a deploy key (a deploy key cannot send a
+  # repository_dispatch). This workflow then updates the cask on main with its
+  # own GITHUB_TOKEN and deletes the branch.
+  push:
+    branches:
+      - 'bump/tunnelbox-v*'
+
+# Run one update at a time and never cancel one that is mid-flight.
+concurrency:
+  group: update-tunnelbox
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -22,19 +34,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # On a push event the default ref is the bump branch; always update main.
+          ref: main
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract version
         id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
         run: |
           set -e
-          VERSION="${{ github.event.inputs.version || github.event.client_payload.version }}"
-          if [ -z "$VERSION" ]; then
-            echo "Error: version is empty"
-            exit 1
+          if [ "$EVENT_NAME" = "push" ]; then
+            VERSION="${REF_NAME#bump/tunnelbox-}"
+          else
+            VERSION="${INPUT_VERSION:-$PAYLOAD_VERSION}"
           fi
           VERSION="${VERSION#v}"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # %q keeps the value on one line so it cannot inject workflow commands
+            echo "::error::Invalid version $(printf '%q' "$VERSION") (event: ${EVENT_NAME}); expected X.Y.Z, optionally prefixed with v"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Processing TunnelBox v${VERSION}"
 
       - name: Download DMG and compute sha256
@@ -44,9 +68,10 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
           URL="https://github.com/tim80411/tunnelbox/releases/download/v${VERSION}/TunnelBox-${VERSION}-mac-universal.dmg"
           echo "Downloading ${URL}"
-          curl -fL -o tunnelbox.dmg "$URL"
+          # The asset may not be downloadable the instant the release is published.
+          curl -fL --retry 8 --retry-delay 20 --retry-all-errors -o tunnelbox.dmg "$URL"
           SHA=$(sha256sum tunnelbox.dmg | cut -d' ' -f1)
-          echo "sha256=$SHA" >> $GITHUB_OUTPUT
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
           echo "SHA256: $SHA"
 
       - name: Update cask
@@ -70,5 +95,13 @@ jobs:
             echo "No changes to commit"
           else
             git commit -m "Update tunnelbox cask to v${{ steps.version.outputs.version }}"
-            git push
+            git push origin HEAD:main
           fi
+
+      - name: Delete bump branch
+        if: github.event_name == 'push' && success()
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -e
+          git push origin --delete "$REF_NAME"
